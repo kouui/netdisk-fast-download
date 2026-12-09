@@ -46,7 +46,9 @@ public class QkToolGuestFolderLiveTest {
                 assertTrue(url.contains("filename="));
                 assertFalse(url.contains("dl-guest"));
             } else {
-                assertTrue("guest download host, got " + url, url.contains("dl-guest"));
+                // 访客直链（dl-guest），或 31001 后回退的 H5 公开地址（dl-c-）
+                assertTrue("guest or h5 download host, got " + url,
+                        url.contains("dl-guest") || url.contains("dl-c-"));
             }
         } finally {
             if (tool != null) {
