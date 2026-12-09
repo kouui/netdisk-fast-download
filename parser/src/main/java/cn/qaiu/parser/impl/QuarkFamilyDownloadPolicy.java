@@ -215,7 +215,7 @@ public final class QuarkFamilyDownloadPolicy {
         if (!isPublicFileUrl(raw, pan)) {
             return Future.failedFuture("预览地址不是公开文件 CDN");
         }
-        return probeBody(vertx, raw, pan, 1).compose(hit -> {
+        return probeBody(vertx, raw, pan, 1, fileName).compose(hit -> {
             if (!hit.ok) {
                 return Future.failedFuture(hit.reason);
             }
@@ -496,6 +496,15 @@ public final class QuarkFamilyDownloadPolicy {
      * 读满 {@value #PROBE_PREFIX_BYTES} 字节后立刻断开，不缓冲整份文件。
      */
     static Future<ProbeHit> probeBody(Vertx vertx, String url, String pan, int redirectsLeft) {
+        return probeBody(vertx, url, pan, redirectsLeft, null);
+    }
+
+    /**
+     * @param expectedFileName 分享里的真实文件名；用于区分「本身就是 JSON/HTML 的文件」和上游错误页。
+     *                         为空时按最严格的规则判断。
+     */
+    static Future<ProbeHit> probeBody(Vertx vertx, String url, String pan, int redirectsLeft,
+                                      String expectedFileName) {
         if (isBlank(url) || !(url.startsWith("https://") || url.startsWith("http://127.0.0.1")
                 || url.startsWith("http://localhost"))) {
             return Future.succeededFuture(ProbeHit.fail("拒绝探测非公开文件地址"));
@@ -526,7 +535,7 @@ public final class QuarkFamilyDownloadPolicy {
             if (status >= 300 && status < 400 && redirectsLeft > 0) {
                 String location = resp.getHeader(HttpHeaders.LOCATION.toString());
                 if (location != null && isPublicFileUrl(location, pan)) {
-                    return probeBody(vertx, location, pan, redirectsLeft - 1);
+                    return probeBody(vertx, location, pan, redirectsLeft - 1, expectedFileName);
                 }
                 return Future.succeededFuture(ProbeHit.fail("跳转目标不是公开文件 CDN"));
             }
@@ -534,7 +543,7 @@ public final class QuarkFamilyDownloadPolicy {
                     resp.getHeader(HttpHeaders.CONTENT_TYPE.toString()),
                     resp.getHeader("Content-Range"),
                     resp.getHeader(HttpHeaders.CONTENT_LENGTH.toString()),
-                    prefix));
+                    prefix, expectedFileName));
         })).onComplete(ar -> {
             client.close();
             if (ar.succeeded()) {
@@ -582,13 +591,30 @@ public final class QuarkFamilyDownloadPolicy {
     }
 
     static ProbeHit judgeProbe(int status, String contentType, String contentRange, String contentLength, Buffer prefix) {
+        return judgeProbe(status, contentType, contentRange, contentLength, prefix, null);
+    }
+
+    /**
+     * 不知道文件名时，HTML/JSON 一律当作上游错误页。知道文件名时：
+     * <ul>
+     *   <li>.json 等文件本身返回 JSON 类型，不算错误；</li>
+     *   <li>.html 等文件本身返回 HTML，不算错误；</li>
+     *   <li>CDN 明确声明了非 HTML 的具体类型（如 text/plain）时，信任该类型，不再按内容开头猜 HTML。</li>
+     * </ul>
+     */
+    static ProbeHit judgeProbe(int status, String contentType, String contentRange, String contentLength,
+                               Buffer prefix, String expectedFileName) {
         if (status != 200 && status != 206) {
             return ProbeHit.fail("HTTP " + status);
         }
-        if (looksLikeHtml(contentType, prefix)) {
+        String ext = extensionOf(expectedFileName);
+        boolean expectHtml = HTML_EXTENSIONS.contains(ext);
+        boolean expectJson = JSON_EXTENSIONS.contains(ext);
+        boolean trustDeclaredType = !ext.isEmpty() && isConcreteType(contentType);
+        if (!expectHtml && looksLikeHtml(contentType, trustDeclaredType ? null : prefix)) {
             return ProbeHit.fail("响应是 HTML，不是文件");
         }
-        if (contentType != null && contentType.toLowerCase(Locale.ROOT).contains("json")) {
+        if (!expectJson && contentType != null && contentType.toLowerCase(Locale.ROOT).contains("json")) {
             return ProbeHit.fail("响应是 JSON，不是文件");
         }
         boolean ranged = status == 206 && contentRange != null && !contentRange.isBlank();
@@ -607,6 +633,28 @@ public final class QuarkFamilyDownloadPolicy {
             return ProbeHit.fail("响应没有 Content-Type，不能确认是文件");
         }
         return ProbeHit.ok(prefix == null ? 0 : prefix.length());
+    }
+
+    private static final Set<String> HTML_EXTENSIONS = Set.of("html", "htm", "xhtml", "shtml");
+    private static final Set<String> JSON_EXTENSIONS = Set.of("json", "jsonl", "ndjson", "geojson", "ipynb", "har");
+
+    static String extensionOf(String fileName) {
+        if (fileName == null) {
+            return "";
+        }
+        int dot = fileName.lastIndexOf('.');
+        if (dot < 0 || dot == fileName.length() - 1) {
+            return "";
+        }
+        return fileName.substring(dot + 1).toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean isConcreteType(String contentType) {
+        if (contentType == null || contentType.isBlank()) {
+            return false;
+        }
+        String type = contentType.toLowerCase(Locale.ROOT);
+        return !type.contains("octet-stream") && !type.contains("html");
     }
 
     static boolean looksLikeHtml(String contentType, Buffer prefix) {
