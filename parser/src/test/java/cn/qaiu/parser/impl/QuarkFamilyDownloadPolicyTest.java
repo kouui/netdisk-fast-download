@@ -298,6 +298,36 @@ public class QuarkFamilyDownloadPolicyTest {
     }
 
     @Test
+    public void judgeProbeAcceptsFilesWhoseRealTypeIsJsonOrHtml() {
+        Buffer json = Buffer.buffer("{\"nodes\": []}");
+        // 不知道文件名：JSON 仍按错误页处理
+        assertFalse(QuarkFamilyDownloadPolicy.judgeProbe(206, "application/json", "bytes 0-15/59253", "16",
+                json).ok);
+        // 真实的 .json 文件
+        assertTrue(QuarkFamilyDownloadPolicy.judgeProbe(206, "application/json", "bytes 0-15/59253", "16",
+                json, "workflow.json").ok);
+        // 文件名不是 json，却返回 JSON：仍是错误页
+        assertFalse(QuarkFamilyDownloadPolicy.judgeProbe(200, "application/json", null, "30",
+                json, "movie.mp4").ok);
+
+        Buffer html = Buffer.buffer("<!DOCTYPE html><html>");
+        // 真实的 .html 文件
+        assertTrue(QuarkFamilyDownloadPolicy.judgeProbe(206, "text/html", "bytes 0-15/900", "16",
+                html, "index.html").ok);
+        // 内容是 HTML 源码的 txt，CDN 声明 text/plain：信任声明类型
+        assertTrue(QuarkFamilyDownloadPolicy.judgeProbe(206, "text/plain", "bytes 0-15/900", "16",
+                html, "page-source.txt").ok);
+        // 文件名不是 html，CDN 却返回 text/html：错误页
+        assertFalse(QuarkFamilyDownloadPolicy.judgeProbe(200, "text/html", null, "900",
+                html, "notes.txt").ok);
+        // 声明类型不具体（octet-stream）时仍按内容开头判断
+        assertFalse(QuarkFamilyDownloadPolicy.judgeProbe(200, "application/octet-stream", null, "900",
+                html, "archive.zip").ok);
+        // 不知道文件名：保持原来的严格规则
+        assertFalse(QuarkFamilyDownloadPolicy.judgeProbe(200, "text/plain", null, "900", html).ok);
+    }
+
+    @Test
     public void errorsStayActionableAndHideSecrets() {
         RuntimeException leaked = new RuntimeException("失败 cookie=" + SECRET + " <html>login</html>");
         String uc = QuarkFamilyDownloadPolicy.largeFileError("uc", leaked,

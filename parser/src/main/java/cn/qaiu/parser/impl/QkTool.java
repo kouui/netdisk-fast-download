@@ -368,10 +368,24 @@ public class QkTool extends PanBase {
                         return resolveGuestDownloads(files, pwdId, stoken, index + 1, attempts + 1);
                     }
                     if (isGuestAuthError(err)) {
-                        return Future.failedFuture(GUEST_LOGIN_MSG);
+                        return guestH5Fallback(pwdId, stoken, fid, file.getString("share_fid_token"),
+                                file.getString("file_name", ""))
+                                .onSuccess(url -> rememberFile(file));
                     }
                     return Future.failedFuture(err);
                 });
+    }
+
+    /**
+     * 未登录时夸克只允许 PC 访客下载单张图片，其余文件返回 31001。
+     * 此时改走 H5 预览签发的公开文件地址；H5 也拿不到才提示配置 Cookie。
+     */
+    private Future<String> guestH5Fallback(String pwdId, String stoken, String fid,
+                                           String shareFidToken, String fileName) {
+        log.info("夸克访客下载需要登录，改用 H5 预览地址: {}", fileName);
+        return h5Download(pwdId, stoken, fid, shareFidToken, fileName)
+                .recover(h5Error -> Future.failedFuture(GUEST_LOGIN_MSG + " H5 预览: "
+                        + QuarkFamilyDownloadPolicy.sanitize(h5Error.getMessage())));
     }
 
     private Future<List<JsonObject>> findDownloadableFiles(String pwdId, String stoken, String pdirFid, int depth) {
@@ -917,8 +931,13 @@ public class QkTool extends PanBase {
                     .put("file_name", fileName)
                     .put("size", QuarkFamilyDownloadPolicy.sizeOf(paramJson));
             download = resolveLargeFile(file, pwdId, stoken);
-        } else {
+        } else if (hasQuarkCookie()) {
             download = resolveDownloadUrl(fid, pwdId, stoken, shareFidToken);
+        } else {
+            download = resolveDownloadUrl(fid, pwdId, stoken, shareFidToken)
+                    .recover(err -> isGuestAuthError(err)
+                            ? guestH5Fallback(pwdId, stoken, fid, shareFidToken, fileName)
+                            : Future.failedFuture(err));
         }
         download.onSuccess(downloadUrl -> {
                     shareLinkInfo.getOtherParam().put("fileName", fileName);

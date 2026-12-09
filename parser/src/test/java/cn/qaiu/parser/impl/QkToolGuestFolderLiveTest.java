@@ -1,9 +1,7 @@
 package cn.qaiu.parser.impl;
 
-import cn.qaiu.WebClientVertxInit;
 import cn.qaiu.entity.FileInfo;
 import cn.qaiu.entity.ShareLinkInfo;
-import io.vertx.core.Vertx;
 import org.junit.Assume;
 import org.junit.Test;
 
@@ -23,8 +21,7 @@ public class QkToolGuestFolderLiveTest {
     @Test
     public void issue282FolderShareResolvesAnonymously() throws Exception {
         Assume.assumeTrue("set -Dquark.live=true to call Quark", Boolean.getBoolean("quark.live"));
-        Vertx vertx = Vertx.vertx();
-        WebClientVertxInit.init(vertx);
+        QkLiveTestVertx.get();
         QkTool tool = null;
         try {
             ShareLinkInfo info = ShareLinkInfo.newBuilder()
@@ -46,13 +43,14 @@ public class QkToolGuestFolderLiveTest {
                 assertTrue(url.contains("filename="));
                 assertFalse(url.contains("dl-guest"));
             } else {
-                assertTrue("guest download host, got " + url, url.contains("dl-guest"));
+                // 访客直链（dl-guest），或 31001 后回退的 H5 公开地址（dl-c-）
+                assertTrue("guest or h5 download host, got " + url,
+                        url.contains("dl-guest") || url.contains("dl-c-"));
             }
         } finally {
             if (tool != null) {
                 tool.close();
             }
-            vertx.close().toCompletionStage().toCompletableFuture().get(15, TimeUnit.SECONDS);
         }
     }
 }
